@@ -811,6 +811,52 @@ TEST(a_weights_planes_are_drawn_inside_what_each_can_hold) {
     for (int64_t j = 0; j < C; ++j) CHECK_EQ(perm[(size_t)j], (int32_t)j);
 }
 
+/* Draw a computed trellis table and its MAD coefficients as one consistent weight. */
+TEST(computed_trellis_planes_share_their_mad_coefficients) {
+    RadEncoding e;
+    rad_enc_clear(&e);
+    rad_enc_copy_str(e.scheme, "trellis");
+    rad_enc_add_plane(&e, "codes", RAD_U4, 1, 1);
+    rad_enc_add_plane(&e, "scale", RAD_F32, 1, 0);
+    rad_enc_add_table(&e, "trellis", RAD_I8, 65536, 1);
+    rad_enc_add_table(&e, "trellis.mad", RAD_U32, 2, 1);
+    REQUIRE(rad_enc_valid(&e));
+    const KfOperand d = all_planes(e, 4, 128);
+    std::vector<std::vector<uint8_t>> a, b, x;
+    kf_draw_planes(d, 7, &a);
+    kf_draw_planes(d, 7, &b);
+    kf_draw_planes(d, 8, &x);
+    REQUIRE_EQ(a.size(), (size_t)4);
+    REQUIRE_EQ(a[2].size(), (size_t)65536);
+    REQUIRE_EQ(a[3].size(), (size_t)8);
+    CHECK(a == b);
+    CHECK(a[2] != x[2]);
+    uint32_t coefficients[2];
+    std::memcpy(coefficients, a[3].data(), sizeof coefficients);
+    bool matches = true, varies = false;
+    for (uint32_t st = 0; st < 65536; ++st) {
+        const uint64_t product = (uint64_t)st * (coefficients[0] & 0xFFFFFFu) + coefficients[1];
+        int expected = -126;
+        for (int byte = 0; byte < 4; ++byte) expected += (int)((product >> (8 * byte)) & 63u);
+        matches &= (int8_t)a[2][st] == expected;
+        varies |= a[2][st] != a[2][0];
+    }
+    CHECK(matches);
+    CHECK(varies);
+    for (const std::vector<int>& selection : { std::vector<int>{ 2 }, { 3 }, { 3, 2 } }) {
+        KfOperand part = d;
+        part.sel = selection;
+        part.sel_rows.clear();
+        part.sel_cols.clear();
+        for (int index : selection) {
+            part.sel_rows.push_back(d.sel_rows[(size_t)index]);
+            part.sel_cols.push_back(d.sel_cols[(size_t)index]);
+        }
+        kf_draw_planes(part, 7, &b);
+        for (size_t k = 0; k < selection.size(); ++k) CHECK(b[k] == a[(size_t)selection[k]]);
+    }
+}
+
 /* Every plane dtype a weight's codes can take draws values: finite, and not all zero. The draw
  * stores floats through rad_store_f32 and bit patterns through rad_store_bits, so a dtype the
  * first does not encode (the sub-byte floats) would come back zeroed, and every case reading such

@@ -842,6 +842,13 @@ void draw_plane(const RadEncoding& e, const RadEncPlane& p, int64_t rows, int64_
 }  /* namespace */
 
 void kf_draw_planes(const KfOperand& d, uint64_t seed, std::vector<std::vector<uint8_t>>* out) {
+    const RadEncPlane* mad = rad_enc_plane(&d.enc, "trellis.mad");
+    uint32_t multiplier = 0, increment = 0;
+    if (mad) {
+        uint64_t s = seed ^ (0xA24BAED4963EE407ull * (uint64_t)(mad - d.enc.plane + 1));
+        multiplier = ((uint32_t)rad_splitmix(s) & 0xFFFFFFu) | 1u;
+        increment = (uint32_t)rad_splitmix(s);
+    }
     out->assign(d.sel.size(), {});
     for (size_t k = 0; k < d.sel.size(); ++k) {
         const RadEncPlane& p = d.enc.plane[d.sel[k]];
@@ -849,8 +856,22 @@ void kf_draw_planes(const KfOperand& d, uint64_t seed, std::vector<std::vector<u
         const int64_t rb = rad_enc_row_bytes(p.dtype, cols);
         std::vector<uint8_t>& b = (*out)[k];
         b.assign((size_t)(rows * rb), 0);
-        uint64_t ps = seed ^ (0xA24BAED4963EE407ull * (uint64_t)(d.sel[k] + 1));
-        draw_plane(d.enc, p, rows, cols, rb, rad_splitmix(ps), b.data());
+        if (mad && !std::strcmp(p.role, "trellis.mad") && p.dtype == RAD_U32 && b.size() == 8) {
+            const uint32_t coefficients[] = { multiplier, increment };
+            std::memcpy(b.data(), coefficients, sizeof coefficients);
+        } else if (mad && !std::strcmp(p.role, "trellis") && p.dtype == RAD_I8) {
+            /* Generate the table from the same coefficients used by the kernel, even if the
+             * selected planes omit trellis.mad. Record older MAD fixtures again after this change. */
+            for (int64_t st = 0; st < rows * cols; ++st) {
+                const uint32_t h = (((uint32_t)st & 0xFFFFFFu) * multiplier + increment) & 0x3F3F3F3Fu;
+                const int v = (int)((h & 0xFFu) + ((h >> 8) & 0xFFu) +
+                                    ((h >> 16) & 0xFFu) + (h >> 24)) - 126;
+                b[(size_t)st] = (uint8_t)v;
+            }
+        } else {
+            uint64_t ps = seed ^ (0xA24BAED4963EE407ull * (uint64_t)(d.sel[k] + 1));
+            draw_plane(d.enc, p, rows, cols, rb, rad_splitmix(ps), b.data());
+        }
     }
 }
 
